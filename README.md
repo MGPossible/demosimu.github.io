@@ -23,3 +23,5 @@ npm run build    # Typprüfung + Produktionsbuild nach dist/
 
 ## Stand der Prüfung
 Quellen: Grundgleichungen sind Lehrbuchwissen (Van't-Hoff, Wasserpotenzial); konkrete Literaturangaben wurden noch **nicht** geprüft und fehlen deshalb. Reale Gerätetests (iPad Safari, Windows Edge/Chrome/Firefox) stehen aus.
+
+11
