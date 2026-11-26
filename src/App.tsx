@@ -1,319 +1,171 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import type { CSSProperties, ReactNode } from 'react';
-import { ProteinViewer } from './components/ProteinViewer';
-import { getConcentrationCurve, getIndicators, getStructureState } from './lib/model';
-import { parsePdb, type ProteinModel } from './lib/pdb';
+import { useEffect, useRef, useState } from 'react';
+import { C, stateLabel, type CellType } from './model';
+import { Engine, type ShapeMode } from './engine';
 
-function percent(value: number) {
-  return `${Math.round(value * 100)} %`;
-}
+type Snap = ReturnType<Engine['snapshot']>;
+const nf = (d: number) => new Intl.NumberFormat('de-DE', { minimumFractionDigits: d, maximumFractionDigits: d });
+const f0 = nf(0), f2 = nf(2);
+const DEF: Record<CellType, number> = { plant: 0, animal: 150 };
 
-function MetricBar({ label, value, color }: { label: string; value: number; color: string }) {
+function Num(p: { id: string; label: string; unit: string; min: number; max: number; step: number; dec: number; value: number; onChange: (v: number) => void }) {
+  const fmt = nf(p.dec);
+  const [t, setT] = useState(fmt.format(p.value));
+  useEffect(() => setT(fmt.format(p.value)), [p.value]); // eslint-disable-line react-hooks/exhaustive-deps
+  const commit = () => {
+    const n = parseFloat(t.trim().replace(',', '.')); // Komma und Punkt erlaubt
+    if (Number.isFinite(n)) p.onChange(Math.min(p.max, Math.max(p.min, n))); else setT(fmt.format(p.value));
+  };
   return (
-    <div className="metric-row">
-      <div className="metric-row-top"><span>{label}</span><strong>{percent(value)}</strong></div>
-      <div className="metric-track"><span style={{ width: `${value * 100}%`, background: color }} /></div>
+    <div className="field">
+      <label htmlFor={p.id + '-n'}>
+        <span>{p.label}</span>
+        <span><input id={p.id + '-n'} type="text" inputMode="decimal" value={t} onChange={(e) => setT(e.target.value)} onBlur={commit} onKeyDown={(e) => e.key === 'Enter' && commit()} /> {p.unit}</span>
+      </label>
+      <input type="range" aria-label={p.label} min={p.min} max={p.max} step={p.step} value={p.value} onChange={(e) => p.onChange(+e.target.value)} />
     </div>
   );
 }
 
-function ConcentrationChart({ concentration }: { concentration: number }) {
-  const curve = useMemo(() => getConcentrationCurve(), []);
-  const width = 520;
-  const height = 160;
-  const left = 34;
-  const right = 12;
-  const top = 12;
-  const bottom = 28;
-  const x = (c: number) => left + (c / 8) * (width - left - right);
-  const y = (v: number) => top + (1 - v) * (height - top - bottom);
-  const path = curve.map((point, index) => `${index === 0 ? 'M' : 'L'} ${x(point.concentration).toFixed(1)} ${y(point.index).toFixed(1)}`).join(' ');
-  const current = getIndicators(concentration).unfolded;
+function Chart({ s }: { s: Snap }) {
+  const pts = s.hist.map((v, i) => `${(5 + (i / 239) * 290).toFixed(1)},${(100 - ((Math.min(v, 1.75) - 0.2) / 1.55) * 90).toFixed(1)}`).join(' ');
+  const y1 = 100 - (0.8 / 1.55) * 90;
   return (
-    <div className="chart-wrap">
-      <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label="Modellkurve: normierter Entfaltungsindex in Abhängigkeit von der Guanidiniumchlorid-Konzentration">
-        {[0, 0.5, 1].map((tick) => (
-          <g key={tick}>
-            <line x1={left} x2={width - right} y1={y(tick)} y2={y(tick)} className="chart-grid" />
-            <text x={left - 9} y={y(tick) + 4} textAnchor="end" className="chart-label">{Math.round(tick * 100)}</text>
-          </g>
-        ))}
-        {[0, 2, 4, 6, 8].map((tick) => (
-          <g key={tick}>
-            <line x1={x(tick)} x2={x(tick)} y1={top} y2={height - bottom} className="chart-grid chart-grid-vertical" />
-            <text x={x(tick)} y={height - 8} textAnchor="middle" className="chart-label">{tick}</text>
-          </g>
-        ))}
-        <path d={path} className="chart-curve" />
-        <line x1={x(concentration)} x2={x(concentration)} y1={top} y2={height - bottom} className="chart-cursor" />
-        <circle cx={x(concentration)} cy={y(current)} r="6" className="chart-dot" />
-        <text x={left} y={height - 1} className="chart-axis-title">GdmCl (mol/L)</text>
-      </svg>
-      <div className="chart-footnote"><span>Modellkurve</span><span>Entfaltungsindex (0–100)</span></div>
-    </div>
-  );
-}
-
-function InfoSection({ title, children }: { title: string; children: ReactNode }) {
-  return (
-    <details className="info-section">
-      <summary>{title}<span>+</span></summary>
-      <div className="info-content">{children}</div>
-    </details>
+    <svg className="chart" viewBox="0 0 300 110" role="img" aria-label={`Verlauf des Zellvolumens, aktuell ${f2.format(s.v)} V₀`}>
+      <line x1="5" x2="295" y1={y1} y2={y1} stroke="#6b8794" strokeDasharray="4 3" />
+      <polyline points={pts} fill="none" stroke="#1f6f55" strokeWidth="2" />
+      <text x="6" y="10" fontSize="8" fill="#123646">V/V₀ (gestrichelt: 1,0) – Zeitfenster 60 s</text>
+    </svg>
   );
 }
 
 export default function App() {
-  const [concentration, setConcentration] = useState(0);
-  const [direction, setDirection] = useState<'up' | 'down'>('up');
-  const previousConcentration = useRef(0);
-  const [playing, setPlaying] = useState(false);
+  const cv = useRef<HTMLCanvasElement>(null);
+  const [en] = useState(() => new Engine());
+  const [type, setType] = useState<CellType>('plant');
+  const [cOut, setCOut] = useState(DEF.plant);
+  const [mode, setMode] = useState<ShapeMode>('auto');
   const [speed, setSpeed] = useState(1);
-  const [compare, setCompare] = useState(false);
-  const [showHelices, setShowHelices] = useState(true);
-  const [showSheets, setShowSheets] = useState(true);
-  const [showDisulfides, setShowDisulfides] = useState(true);
-  const [model, setModel] = useState<ProteinModel | null>(null);
-  const [structureError, setStructureError] = useState('');
-  const [loading, setLoading] = useState(true);
-  const fileRef = useRef<HTMLInputElement>(null);
+  const [run, setRun] = useState(true);
+  const [snap, setSnap] = useState<Snap>(() => en.snapshot());
+  const live = useRef({ run: true, speed: 1, dpr: 1 });
+  live.current.run = run; live.current.speed = speed;
 
-  const indicators = useMemo(() => getIndicators(concentration), [concentration]);
-  const structureState = getStructureState(concentration, indicators.unfolded, direction);
+  useEffect(() => { en.cOut = cOut; en.mode = mode; }, [en, cOut, mode]);
+  useEffect(() => { en.type = type; en.cOut = DEF[type]; setCOut(DEF[type]); en.reset(); setSnap(en.snapshot()); }, [en, type]);
 
   useEffect(() => {
-    let cancelled = false;
-    fetch(`${import.meta.env.BASE_URL}data/1LYZ.pdb`)
-      .then((response) => {
-        if (!response.ok) throw new Error('Die lokale Datei public/data/1LYZ.pdb fehlt noch.');
-        return response.text();
-      })
-      .then((text) => {
-        if (!cancelled) {
-          const parsed = parsePdb(text);
-          setModel(parsed);
-          setStructureError('');
-        }
-      })
-      .catch((error: unknown) => {
-        if (!cancelled) setStructureError(error instanceof Error ? error.message : 'Die PDB-Struktur konnte nicht geladen werden.');
-      })
-      .finally(() => { if (!cancelled) setLoading(false); });
-    return () => { cancelled = true; };
-  }, []);
+    const c = cv.current!, g = c.getContext('2d')!;
+    en.calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const fit = () => {
+      const r = c.getBoundingClientRect(), dpr = Math.min(window.devicePixelRatio || 1, 2);
+      c.width = Math.round(r.width * dpr); c.height = Math.round(r.height * dpr); live.current.dpr = dpr;
+      en.resize(r.width, r.height);
+    };
+    const ro = new ResizeObserver(fit); ro.observe(c); fit();
+    let last = performance.now(), acc = 0, lastSnap = 0, raf = 0;
+    const loop = (now: number) => {
+      const d = Math.min(0.1, (now - last) / 1000); last = now;
+      if (live.current.run) { // fester Simulationsschritt, entkoppelt von der Bildrate
+        acc += d * live.current.speed; let n = 0;
+        while (acc >= C.dt && n++ < 40) { en.tick(C.dt); acc -= C.dt; }
+        if (n >= 40) acc = 0;
+      }
+      en.update(live.current.run); en.draw(g, live.current.dpr);
+      if (now - lastSnap > 120) { lastSnap = now; setSnap(en.snapshot()); }
+      raf = requestAnimationFrame(loop);
+    };
+    raf = requestAnimationFrame(loop);
+    return () => { cancelAnimationFrame(raf); ro.disconnect(); };
+  }, [en]);
 
-  useEffect(() => {
-    const previous = previousConcentration.current;
-    if (concentration < previous - 0.001) setDirection('down');
-    if (concentration > previous + 0.001) setDirection('up');
-    previousConcentration.current = concentration;
-  }, [concentration]);
-
-  useEffect(() => {
-    if (!playing) return;
-    const timer = window.setInterval(() => {
-      setConcentration((value) => Math.min(8, value + 0.035 * speed));
-    }, 35);
-    return () => window.clearInterval(timer);
-  }, [playing, speed]);
-
-  useEffect(() => {
-    if (playing && concentration >= 8) setPlaying(false);
-  }, [concentration, playing]);
-
-  function reset() {
-    setPlaying(false);
-    setConcentration(0);
-    setDirection('up');
-    previousConcentration.current = 0;
-  }
-
-  async function loadLocalPdb(file?: File) {
-    if (!file) return;
-    try {
-      const text = await file.text();
-      const parsed = parsePdb(text);
-      setModel(parsed);
-      setStructureError('');
-    } catch (error) {
-      setModel(null);
-      setStructureError(error instanceof Error ? error.message : 'Die Datei ist keine gültige 1LYZ-PDB-Datei.');
-    }
-  }
-
-  const statusClass = indicators.unfolded > 0.72 ? 'status-warm' : indicators.unfolded > 0.13 ? 'status-mid' : 'status-cool';
+  const plant = type === 'plant', label = stateLabel(type, snap.v, snap.rate, snap.lysed);
+  const reset = () => { en.cOut = DEF[type]; setCOut(DEF[type]); en.reset(); setSnap(en.snapshot()); };
+  const mm = (osm: number) => f0.format(osm / 2); // mmol/L je Ionensorte (1:1-Elektrolyt)
+  const ion = (bg: string, sign: string, name: string, where: string, c: string) => (
+    <tr><td><span className="sw" style={{ background: bg }} aria-hidden="true">{sign}</span>{name}</td><td>{where}</td><td>{c} mmol/L</td></tr>
+  );
 
   return (
-    <div className="app-shell">
-      <header className="topbar">
-        <div className="brand-lockup">
-          <div className="brand-mark"><span>LY</span></div>
-          <div><div className="brand-name">MOLECULAR LAB</div><div className="brand-subtitle">PROTEIN DYNAMICS / 01</div></div>
-        </div>
-        <div className="topbar-right">
-          <span className="topbar-chip"><i /> Interaktives Experiment</span>
-          <span className="topbar-model">PDB <strong>1LYZ</strong></span>
-        </div>
+    <>
+      <header>
+        <h1>Plasmolyse &amp; Deplasmolyse</h1>
+        <p>Verändere die Salzkonzentration im Außenmedium und beobachte, wie Wasser durch die Membran wandert und die Ionenkonzentrationen sich verschieben.</p>
       </header>
-
-      <main className="page-content">
-        <section className="intro-row">
-          <div>
-            <div className="eyebrow"><span>01</span> STRUKTURBIOLOGIE · DENATURIERUNG</div>
-            <h1>Wenn Proteine<br /><em>ihre Form verlieren.</em></h1>
-            <p className="intro-copy">Erkunde, wie Guanidiniumchlorid die räumliche Struktur von Hühnereiweiß-Lysozym verändert – und wie sie sich beim Verdünnen wieder ordnen kann.</p>
+      <main>
+        <section className="stage" aria-label="Simulation">
+          <canvas ref={cv} role="img" aria-label={`${plant ? 'Pflanzenzelle' : 'Tierzelle'}: ${label}. Volumen ${f2.format(snap.v)} V₀, Innenkonzentration ${f0.format(snap.ci)} mOsm/L, Außenkonzentration ${f0.format(snap.co)} mOsm/L.`} />
+          <div className="card">
+            <h2>Ionenkonzentrationen (je Ion)</h2>
+            <table>
+              <thead><tr><th>Ion</th><th>Ort</th><th>Konzentration</th></tr></thead>
+              <tbody>
+                {ion('#6ec1ff', '+', 'Na⁺', 'außen', mm(snap.co))}
+                {ion('#9be8b0', '−', 'Cl⁻', 'außen', mm(snap.co))}
+                {ion('#ffd166', '+', 'K⁺', 'innen', mm(snap.ci))}
+                {ion('#f78c6b', '−', 'A⁻ (organ. Anionen)', 'innen', mm(snap.ci))}
+              </tbody>
+            </table>
           </div>
-          <div className="conditions-card">
-            <div className="conditions-heading">VERSUCHSBEDINGUNGEN</div>
-            <div className="conditions-grid">
-              <div><span>Temperatur</span><strong>20 °C</strong></div>
-              <div><span>pH-Wert</span><strong>4,5</strong></div>
-              <div><span>Protein</span><strong>HEWL · 129 AS</strong></div>
-              <div><span>Disulfide</span><strong>4 · erhalten</strong></div>
-            </div>
-            <div className="conditions-note">Nicht reduziertes Hühnereiweiß-Lysozym</div>
-          </div>
+          <div className="card"><Chart s={snap} /></div>
         </section>
-
-        <section className="experiment-grid">
-          <article className="viewer-card panel">
-            <div className="panel-heading">
-              <div><div className="panel-kicker">MOLEKÜLANSICHT</div><h2>Lysozym · 3D-Struktur</h2></div>
-              <div className="structure-id"><span className="live-dot" /> 1LYZ / CHAIN A</div>
+        <aside>
+          <div className="card" style={{ marginTop: 0 }}>
+            <p className="state" role="status" aria-live="polite">{label}</p>
+            <dl>
+              <dt>Volumen V/V₀</dt><dd>{f2.format(snap.v)}</dd>
+              <dt>Osmolalität innen</dt><dd>{f0.format(snap.ci)} mOsm/L</dd>
+              <dt>Osmolalität außen</dt><dd>{f0.format(snap.co)} mOsm/L</dd>
+              <dt>Osmot. Druck innen π</dt><dd>{f2.format((snap.ci * C.RT) / 1000)} MPa</dd>
+              {plant && (<><dt>Turgor P</dt><dd>{f2.format((snap.P * C.RT) / 1000)} MPa</dd></>)}
+            </dl>
+          </div>
+          <div className="card">
+            <h2>Zelltyp</h2>
+            <div className="row">
+              <button aria-pressed={plant} onClick={() => setType('plant')}>Pflanzenzelle</button>
+              <button aria-pressed={!plant} onClick={() => setType('animal')}>Tierzelle</button>
             </div>
-            <ProteinViewer
-              model={model}
-              unfolded={indicators.unfolded}
-              compare={compare}
-              showHelices={showHelices}
-              showSheets={showSheets}
-              showDisulfides={showDisulfides}
-            />
-            <div className="legend-row">
-              <span><i className="legend-dot helix" /> α-Helix</span>
-              <span><i className="legend-dot sheet" /> β-Faltblatt</span>
-              <span><i className="legend-dot loop" /> Schleife</span>
-              <span><i className="legend-dot disulfide" /> Disulfidbrücke</span>
+            <Num id="c" label="NaCl im Außenmedium" unit="mmol/L" min={0} max={400} step={5} dec={0} value={cOut} onChange={setCOut} />
+            <div className="row">
+              {[['Hypoton', 0], ['Isoton', 150], ['Hyperton', 300]].map(([n, v]) => (
+                <button key={n} onClick={() => setCOut(v as number)}>{n} ({v})</button>
+              ))}
             </div>
-            <div className="viewer-options">
-              <label className="switch-label"><input type="checkbox" checked={showHelices} onChange={(event) => setShowHelices(event.target.checked)} /> Helices</label>
-              <label className="switch-label"><input type="checkbox" checked={showSheets} onChange={(event) => setShowSheets(event.target.checked)} /> β-Faltblätter</label>
-              <label className="switch-label"><input type="checkbox" checked={showDisulfides} onChange={(event) => setShowDisulfides(event.target.checked)} /> Disulfidbrücken</label>
-              <button className={`compare-button ${compare ? 'active' : ''}`} type="button" onClick={() => setCompare((value) => !value)}>{compare ? 'Referenz ausblenden' : 'Native Referenz einblenden'}</button>
-            </div>
-            {(!model || structureError) && (
-              <div className="structure-alert">
-                <div className="alert-icon">i</div>
-                <div><strong>{loading ? 'Strukturdatei wird gesucht' : 'Lokale PDB-Datei fehlt'}</strong><p>{structureError || 'Die Anwendung benötigt die originale 1LYZ-PDB-Datei.'} Die Koordinaten werden nicht durch eine erfundene Ersatzgrafik ersetzt.</p>
-                  <div className="alert-actions">
-                    <button type="button" onClick={() => fileRef.current?.click()}>1LYZ-PDB lokal auswählen</button>
-                    <a href="https://www.rcsb.org/structure/1LYZ" target="_blank" rel="noreferrer">RCSB-Eintrag öffnen ↗</a>
-                  </div>
-                </div>
+            {plant && (
+              <div className="field">
+                <label htmlFor="mode">Form der Plasmolyse</label>
+                <select id="mode" value={mode} onChange={(e) => setMode(e.target.value as ShapeMode)} style={{ minHeight: 44 }}>
+                  <option value="auto">Automatisch (konkav → konvex)</option>
+                  <option value="concave">Konkav (Protoplast haftet an der Wand)</option>
+                  <option value="convex">Konvex (Protoplast abgerundet)</option>
+                </select>
               </div>
             )}
-            <input ref={fileRef} type="file" accept=".pdb,.ent,.txt" hidden onChange={(event) => loadLocalPdb(event.target.files?.[0])} />
-          </article>
-
-          <aside className="analysis-column">
-            <article className="state-card panel">
-              <div className="panel-kicker">AKTUELLER STRUKTURZUSTAND</div>
-              <div className="state-title-row"><h2>{structureState}</h2><span className={`status-pill ${statusClass}`}>{indicators.unfolded > 0.72 ? 'UNGEORDNET' : indicators.unfolded > 0.13 ? 'IM ÜBERGANG' : 'GEORDNET'}</span></div>
-              <p className="state-explanation">
-                {indicators.unfolded < 0.13
-                  ? 'Die native Faltung ist im Modell weitgehend erhalten. Helices, Faltblätter und Tertiärstruktur sind geordnet.'
-                  : direction === 'down'
-                    ? 'Die Konzentration sinkt. Die didaktische Konformation bewegt sich zurück in Richtung der nativen Struktur.'
-                    : 'Mit zunehmender GdmCl-Konzentration verliert die Kette schrittweise ihre kompakte räumliche Organisation.'}
-              </p>
-              <div className="state-stat"><span>Modellierter Entfaltungsindex</span><strong>{percent(indicators.unfolded)}</strong></div>
-              <div className="state-track"><span style={{ width: `${indicators.unfolded * 100}%` }} /></div>
-              <div className="state-track-labels"><span>nativ</span><span>entfaltet</span></div>
-            </article>
-
-            <article className="metrics-card panel">
-              <div className="panel-heading compact"><div><div className="panel-kicker">STRUKTUR-ANALYSE</div><h2>Modellindikatoren</h2></div><span className="index-tag">INDEX</span></div>
-              <MetricBar label="Anteil nativer Struktur" value={indicators.native} color="#61cfc9" />
-              <MetricBar label="Anteil entfalteter Struktur" value={indicators.unfolded} color="#db8c65" />
-              <MetricBar label="Erhalt der α-Helixstruktur" value={indicators.helixRetention} color="#55c9d3" />
-              <MetricBar label="Erhalt der β-Faltblattstruktur" value={indicators.sheetRetention} color="#eab95f" />
-              <MetricBar label="Gesamtindex struktureller Ordnung" value={indicators.order} color="#9aaec2" />
-              <div className="metrics-note">Alle Balken sind normalisierte didaktische Modellindizes (0–100), keine experimentell gemessenen Prozentanteile.</div>
-            </article>
-
-            <article className="chart-card panel">
-              <div className="panel-heading compact"><div><div className="panel-kicker">KONZENTRATION · STRUKTUR</div><h2>Übergangskurve</h2></div><span className="chart-live">LIVE</span></div>
-              <ConcentrationChart concentration={concentration} />
-              <p className="chart-note">Nichtlinearer sigmoidaler Modellverlauf. Die Kurve ist eine didaktische Annahme und keine an 1LYZ-Messdaten angepasste Faltungskurve.</p>
-            </article>
-          </aside>
-        </section>
-
-        <section className="control-panel panel">
-          <div className="control-topline">
-            <div><div className="panel-kicker">EXPERIMENT STEUERN</div><h2>Guanidiniumchlorid-Konzentration</h2></div>
-            <div className="value-readout"><strong>{concentration.toFixed(2).replace('.', ',')}</strong><span>mol/L</span></div>
-          </div>
-          <div className="slider-wrap">
-            <input
-              className="concentration-slider"
-              aria-label="Guanidiniumchlorid-Konzentration in mol pro Liter"
-              type="range" min="0" max="8" step="0.01" value={concentration}
-              onChange={(event) => { setPlaying(false); setConcentration(Number(event.target.value)); }}
-              style={{ '--range-fill': `${(concentration / 8) * 100}%` } as CSSProperties & { '--range-fill': string }}
-            />
-            <div className="range-labels"><span>0,0 M · nativ</span><span>2,0 M</span><span>4,0 M</span><span>6,0 M</span><span>8,0 M · hoch</span></div>
-          </div>
-          <div className="control-bottom">
-            <div className="playback-buttons">
-              <button className="primary-action" type="button" onClick={() => setPlaying((value) => !value)} disabled={concentration >= 8 && !playing}><span>{playing ? 'Ⅱ' : '▶'}</span>{playing ? 'Pause' : 'Erhöhung starten'}</button>
-              <button className="secondary-action" type="button" onClick={reset}>↺ Zurücksetzen</button>
-            </div>
-            <div className="speed-control"><label htmlFor="speed">Animationsgeschwindigkeit</label><select id="speed" value={speed} onChange={(event) => setSpeed(Number(event.target.value))}><option value="0.5">0,5×</option><option value="1">1×</option><option value="2">2×</option></select></div>
-          </div>
-          <div className="direction-hint"><span className={direction === 'down' ? 'direction-arrow down' : 'direction-arrow'}>↗</span>{direction === 'down' ? 'Konzentration sinkt – Rückfaltung wird modelliert.' : 'Erhöhe die Konzentration und beobachte die schrittweise Entfaltung.'}</div>
-        </section>
-
-        <section className="science-grid">
-          <div className="science-main">
-            <div className="section-heading"><div className="eyebrow"><span>02</span> HINTERGRUNDWISSEN</div><h2>Was passiert im Protein?</h2></div>
-            <div className="info-grid">
-              <InfoSection title="Die vier Strukturebenen">
-                <p><strong>Primärstruktur:</strong> die Aminosäuresequenz. Sie bleibt bei der hier betrachteten nicht reduzierenden Behandlung grundsätzlich erhalten.</p>
-                <p><strong>Sekundärstruktur:</strong> lokale Muster der Polypeptidkette. α-Helices bilden eine Spirale, β-Faltblätter entstehen aus nebeneinanderliegenden Strängen, die durch Wasserstoffbrücken stabilisiert werden.</p>
-                <p><strong>Tertiärstruktur:</strong> die gesamte dreidimensionale Faltung einer Polypeptidkette. Sie wird unter anderem durch hydrophobe Effekte, Wasserstoffbrücken, elektrostatische Wechselwirkungen und Disulfidbrücken stabilisiert.</p>
-                <p><strong>Quartärstruktur:</strong> die räumliche Anordnung mehrerer Polypeptidketten. Das hier gezeigte Lysozym ist ein einzelnes Proteinmolekül mit einer Kette.</p>
-              </InfoSection>
-              <InfoSection title="Warum Guanidiniumchlorid?">
-                <p>Guanidiniumchlorid (GdmCl bzw. GdnHCl) ist ein chaotropes Salz. Guanidinium-Ionen wechselwirken mit der Proteinoberfläche und verändern die energetische Balance, die die native Faltung stabilisiert. Bei ausreichend hoher Konzentration wird die entfaltete Konformation begünstigt.</p>
-                <p>GdmCl ist nicht mit Natriumchlorid (NaCl) gleichzusetzen. Eine Studie an Lysozym berichtet, dass GdmCl die Aktivität bereits bei Konzentrationen unter 4 M stark beeinflussen kann, obwohl die gefaltete Struktur dabei noch nicht signifikant gestört sein muss.</p>
-              </InfoSection>
-              <InfoSection title="Renaturierung – der Rückweg">
-                <p>Wird das Denaturierungsmittel entfernt oder verdünnt, kann das Protein unter geeigneten Bedingungen wieder in Richtung der nativen Faltung gelangen. Ob dies gelingt, hängt unter anderem von Temperatur, pH, Konzentration, Redoxbedingungen und Faltungs-Kinetik ab.</p>
-                <p>Fehlfaltung und Aggregation können den Rückweg behindern. Die hier verwendete Referenz bleibt nicht reduziert; die vier Disulfidbrücken werden daher nicht gezielt aufgebrochen. Es wird kein willkürlicher irreversibler Verlustanteil angenommen.</p>
-                <p>Eine publizierte Renaturierungsstudie mit GdmCl untersuchte reduziertes Lysozym. Ihre Ausbeuten sind nicht direkt auf dieses nicht reduzierte Modell übertragbar.</p>
-              </InfoSection>
-              <InfoSection title="Was zeigt das Modell – und was nicht?">
-                <p>Die native Startkonformation stammt aus der experimentellen Röntgenstruktur 1LYZ. Der Übergang bei steigender Konzentration ist eine kontinuierliche, parametrische Verformung dieses Cα-Rückgrats. Die Zwischenzustände sind didaktisch erzeugt und nicht experimentell bestimmt.</p>
-                <p>Es wird keine Molekulardynamik berechnet. Wassermoleküle, Ionen, atomare Wechselwirkungen und reale Faltungskinetik werden nicht vollständig simuliert. Die Balken sind normalisierte Indizes; sie sind keine Messwerte in Prozent.</p>
-              </InfoSection>
+            <Num id="s" label="Geschwindigkeit" unit="×" min={0.25} max={4} step={0.25} dec={2} value={speed} onChange={setSpeed} />
+            <div className="row">
+              <button className="primary" onClick={() => setRun(!run)}>{run ? 'Pause' : 'Start'}</button>
+              <button onClick={reset}>Zurücksetzen</button>
             </div>
           </div>
-          <aside className="source-card panel">
-            <div className="panel-kicker">WISSENSCHAFTLICHE BASIS</div>
-            <h3>Quellen & Referenzen</h3>
-            <ol>
-              <li><a href="https://www.rcsb.org/structure/1LYZ" target="_blank" rel="noreferrer">RCSB Protein Data Bank · 1LYZ</a><span>Native Kristallstruktur · 2,00 Å</span></li>
-              <li><a href="https://pubs.acs.org/doi/10.1021/acsomega.8b01911" target="_blank" rel="noreferrer">Contrasting Effects of Guanidinium Chloride and Urea on the Activity and Unfolding of Lysozyme</a><span>ACS Omega · 2018</span></li>
-              <li><a href="https://pubmed.ncbi.nlm.nih.gov/12040421/" target="_blank" rel="noreferrer">Effect of Guanidinium Chloride Concentration on the Renaturation of Denatured Lysozyme</a><span>Acta Biochim. Biophys. Sin. · 2001</span></li>
-              <li><a href="https://pubmed.ncbi.nlm.nih.gov/9312083/" target="_blank" rel="noreferrer">Kinetics of secondary structure recovery during refolding of reduced lysozyme</a><span>J. Biol. Chem. · 1997</span></li>
-            </ol>
-            <div className="source-caution">Achte auf unterschiedliche Versuchsbedingungen: insbesondere reduziertes vs. nicht reduziertes Lysozym.</div>
-          </aside>
-        </section>
-
-        <footer className="footer"><span>MOLECULAR LAB · LEHRMODELL</span><span>Experimentelle Referenzstruktur: RCSB PDB 1LYZ · 129 Aminosäuren</span></footer>
+        </aside>
       </main>
-    </div>
+      <details>
+        <summary>Was passiert hier?</summary>
+        <p>Die Membran lässt Wasser, aber keine Ionen passieren. Ist die Konzentration außen höher als innen (hyperton), strömt Wasser aus der Zelle: Die Tierzelle schrumpft, bei der Pflanzenzelle löst sich der Protoplast von der Zellwand (Plasmolyse). Im Spalt zwischen Wand und Protoplast befindet sich Außenlösung, denn die Zellwand ist für Ionen durchlässig. In hypotoner Lösung strömt Wasser ein: Die Pflanzenzelle wird turgeszent (Deplasmolyse bei Rückführung), die Tierzelle kann platzen.</p>
+        <p><strong>Konkav</strong>: Der Protoplast haftet noch an einzelnen Wandpunkten, die Seiten wölben sich nach innen. <strong>Konvex</strong>: Er hat sich vollständig gelöst und rundet sich ab.</p>
+      </details>
+      <details>
+        <summary>Modell und Grenzen</summary>
+        <p>c<sub>innen</sub> = N / (V − V<sub>b</sub>) mit konstanter Stoffmenge N. Wasserfluss: dV/dt = k · (c<sub>innen</sub> − c<sub>außen</sub> − P), RK4 mit festem Zeitschritt von 0,01 s. Pflanze: P = ε · max(0, V − 1). Außen: c<sub>Osm</sub> = 2 · c(NaCl) (ideal, ohne Aktivitätskoeffizient). Die Zahlenwerte (V<sub>b</sub> = 0,15, k, ε, Platzgrenze 1,6 V₀) sind didaktisch gewählt. Die Teilchenbewegung ist eine Veranschaulichung; die Teilchenzahl innen ist konstant, die Dichte entspricht der Konzentration. Die konkave/konvexe Form ist eine geometrische Darstellung, kein mechanisches Modell der Hecht'schen Fäden.</p>
+      </details>
+      <details>
+        <summary>Aufgaben zum Experimentieren</summary>
+        <ol>
+          <li>Pflanzenzelle: Bei welcher NaCl-Konzentration beginnt die Plasmolyse (Grenzplasmolyse)? Begründe mit den Osmolalitäten.</li>
+          <li>Erhöhe die Konzentration auf 300 mmol/L und setze sie danach auf 0 zurück. Beschreibe die Deplasmolyse.</li>
+          <li>Tierzelle: Vergleiche 0, 150 und 300 mmol/L. Warum gibt es keine Plasmolyse?</li>
+        </ol>
+      </details>
+    </>
   );
 }
