@@ -10,7 +10,7 @@ npm test         # Unit-Tests des Modells (Vitest)
 npm run build    # Typprüfung + Produktionsbuild nach dist/
 ```
 ## Deployment (GitHub Pages)
-`.github/workflows/deploy.yml` baut bei Push auf `main` (Branch ggf. anpassen) und veröffentlicht `dist/`. In den Repository-Einstellungen unter *Pages* als Quelle „GitHub Actions“ wählen. `vite.config.ts` nutzt `base: './'` (relative Pfade, passt für Projekt-, Benutzerseiten und eigene Domain); optional `VITE_BASE=/REPO/`.
+`.github/workflows/deploy.yml` baut bei Push auf `main` (Branch ggf. anpassen) und veröffentlicht `dist/`. In den Repository-Einstellungen unter *Pages* als Quelle „GitHub Actions“ wählen. `vite.config.ts` nutzt `base: './'` (relative Pfade, passt für Projekt-, Benutzerseiten und eigene Domain).
 
 ## Struktur
 `src/model.ts` Berechnung (ohne UI) · `src/model.test.ts` Tests · `src/engine.ts` Zustand, Teilchen, Canvas-Zeichnung · `src/App.tsx` Oberfläche · `src/styles.css`
